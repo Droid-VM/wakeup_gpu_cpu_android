@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config WAKEGUARD
+	tristate "wakeguard: keep CPU/GPU awake across screen-off"
+	depends on PM_SLEEP
+	help
+	  Keeps the CPU and GPU awake across screen-off / lock screen so a
+	  guest VM using virtio-gpu does not hang when the host suspends or
+	  the Adreno GPU power-collapses.
+
+	  Build as an out-of-tree module (see Makefile), or say M here after
+	  dropping the sources into drivers/misc/wakeguard.
+
+	  The Qualcomm GPU-hold layer is enabled by building with
+	  WAKEGUARD_KGSL=1 (make) or by adding:
+	      ccflags-$(CONFIG_WAKEGUARD_KGSL) += -DWAKEGUARD_KGSL
+	  in this directory's Makefile and a matching Kconfig bool.

@@ -1,0 +1,4 @@
+# Load wakeguard at boot, disarmed. The DroidVM app arms it while a VM runs
+# via:  echo 1 > /sys/class/wakeguard/wakeguard/enable
+on property:sys.boot_completed=1
+    insmod /vendor/lib/modules/wakeguard.ko enable=0 cpu_qos=1 kgsl=1 watchdog=1

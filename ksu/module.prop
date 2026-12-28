@@ -1,0 +1,6 @@
+id=wakeguard
+name=Wakeguard (CPU/GPU keep-awake)
+version=v0.4.0
+versionCode=4
+author=samfor12
+description=Kernel module: keep CPU and GPU awake across screen-off for DroidVM virtio-gpu guests (fixes guest 0x116 hangs). Prebuilt .ko for GKI 5.10..6.12, auto-selected at boot.
