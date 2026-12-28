@@ -1,0 +1,147 @@
+name: ksu
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Compile wakeguard.ko for every GKI KMI DroidVM host modules target, using
+  # the same ddk-min images (ghcr.io/ylarod/ddk-min:<KMI>). Each KMI builds two
+  # variants: kgsl (Qualcomm GPU hold) and nokgsl (portable fallback).
+  gki:
+    name: "GKI ${{ matrix.tag }}"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        tag:
+          - android12-5.10
+          - android13-5.10
+          - android13-5.15
+          - android14-5.15
+          - android14-6.1
+          - android15-6.6
+          - android16-6.12
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build wakeguard.ko (${{ matrix.tag }})
+        run: |
+          set -e
+          mkdir -p out
+          for v in kgsl nokgsl; do
+            docker run --rm \
+              -v "$PWD:/src:ro" \
+              -v "$PWD/out:/out_wakeguard" \
+              "ghcr.io/ylarod/ddk-min:${{ matrix.tag }}" \
+              bash /src/docker_exec.sh "$v"
+          done
+          ls -l out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ko-${{ matrix.tag }}
+          path: out/*.ko
+          if-no-files-found: error
+
+  # Assemble the flashable KernelSU/Magisk zip: the per-KMI .ko files under ko/
+  # plus the module scripts that pick the right one at boot.
+  package:
+    name: Package KernelSU module
+    needs: gki
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    outputs:
+      ver: ${{ steps.pkg.outputs.ver }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: ko-*
+          merge-multiple: true
+
+      - name: Assemble + zip
+        id: pkg
+        run: |
+          set -e
+          ver=$(grep -E '^version=' ksu/module.prop | cut -d= -f2)
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+
+          PKG=pkg
+          rm -rf "$PKG"
+          mkdir -p "$PKG/ko"
+          cp -f ksu/module.prop ksu/customize.sh ksu/post-fs-data.sh \
+                ksu/service.sh ksu/uninstall.sh ksu/action.sh \
+                ksu/wakeguard-ctl.sh ksu/load.sh "$PKG/"
+          chmod 0755 "$PKG"/*.sh
+          find artifacts -name '*.ko' -exec cp -v {} "$PKG/ko/" \;
+
+          n=$(find "$PKG/ko" -name '*.ko' | wc -l)
+          echo "built $n .ko files"
+          [ "$n" -gt 0 ]
+          for kmi in android12-5.10 android13-5.10 android13-5.15 android14-5.15 android14-6.1 android15-6.6 android16-6.12; do
+            for v in kgsl nokgsl; do
+              [ -f "$PKG/ko/${kmi}-${v}.ko" ] || { echo "::error::missing ${kmi}-${v}.ko"; exit 1; }
+            done
+          done
+
+          (cd "$PKG" && zip -r "../wakeguard-ksu-${ver}.zip" .)
+          ls -lh "wakeguard-ksu-${ver}.zip"
+
+      # The artifact named wakeguard-ksu-<ver> contains the package files
+      # directly, so the zip GitHub hands you on download IS the flashable
+      # KernelSU/Magisk module. A second artifact carries the named .zip for
+      # the release job.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wakeguard-ksu-${{ steps.pkg.outputs.ver }}
+          path: pkg/
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wakeguard-ksu-file-${{ steps.pkg.outputs.ver }}
+          path: wakeguard-ksu-${{ steps.pkg.outputs.ver }}.zip
+          if-no-files-found: error
+
+  # On a v* tag, attach the built zip to a GitHub release.
+  release:
+    name: Release
+    needs: [gki, package]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # gh release needs a git repository context; without a checkout it fails
+      # with "fatal: not a git repository".
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: rel
+          pattern: wakeguard-ksu-file-*
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -e
+          zip=$(find rel -name '*.zip' | head -n1)
+          [ -n "$zip" ] || { echo "::error::no zip artifact"; exit 1; }
+          tag="${GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$zip" --clobber
+          else
+            gh release create "$tag" "$zip" \
+              --title "wakeguard ${tag}" \
+              --notes "Prebuilt wakeguard kernel module for GKI 5.10-6.12, packaged as a KernelSU/Magisk module zip."
+          fi
